@@ -99,6 +99,7 @@ namespace YugiohShop
             cbPaymentType.Items.Add("Tất cả");
             cbPaymentType.Items.Add("Thanh toán Tiền mặt");
             cbPaymentType.Items.Add("Thanh toán qua QR");
+            cbPaymentType.Items.Add("Thanh toán QR demo");
             cbPaymentType.SelectedIndex = 0;
         }
 
@@ -106,14 +107,14 @@ namespace YugiohShop
         {
             try
             {
-                using var conn = new SqlConnection(DbConfig.ConnectionString);
+                using var conn = new SqlConnection(AppConfiguration.ConnectionString);
                 conn.Open();
 
                 string sql = @"
                     SELECT 
                         s.SaleId, 
                         s.SaleDate, 
-                        ISNULL(c.Name, N'Khách lẻ') AS CustomerName, 
+                        COALESCE(NULLIF(s.CustomerName, N''), c.Name, N'Khách lẻ') AS CustomerName, 
                         s.Total, 
                         s.Note
                     FROM SalesInvoices s
@@ -123,12 +124,14 @@ namespace YugiohShop
                 string keyword = txtSearch.Text.Trim();
                 if (!string.IsNullOrEmpty(keyword))
                 {
-                    sql += " AND (c.Name LIKE @keyword OR c.Phone LIKE @keyword OR CAST(s.SaleId AS VARCHAR) = @keyword)";
+                    sql += " AND (COALESCE(NULLIF(s.CustomerName, N''), c.Name) LIKE @keyword OR COALESCE(NULLIF(s.CustomerPhone, N''), c.Phone) LIKE @keyword OR CAST(s.SaleId AS VARCHAR) = @invoiceId)";
                 }
 
                 if (cbPaymentType.SelectedIndex > 0)
                 {
-                    sql += " AND s.Note = @paymentType";
+                    sql += cbPaymentType.SelectedIndex == 2
+                        ? " AND s.Note IN (N'Thanh toán QR PayOS', N'Thanh toán qua QR')"
+                        : " AND s.Note = @paymentType";
                 }
 
                 sql += " AND CAST(s.SaleDate AS DATE) >= @fromDate AND CAST(s.SaleDate AS DATE) <= @toDate";
@@ -138,9 +141,12 @@ namespace YugiohShop
                 using var cmd = new SqlCommand(sql, conn);
 
                 if (!string.IsNullOrEmpty(keyword))
+                {
                     cmd.Parameters.AddWithValue("@keyword", $"%{keyword}%");
+                    cmd.Parameters.AddWithValue("@invoiceId", keyword);
+                }
 
-                if (cbPaymentType.SelectedIndex > 0)
+                if (cbPaymentType.SelectedIndex == 1 || cbPaymentType.SelectedIndex == 3)
                     cmd.Parameters.AddWithValue("@paymentType", cbPaymentType.Text);
 
                 cmd.Parameters.AddWithValue("@fromDate", dtpFromDate.Value.Date);
@@ -163,11 +169,11 @@ namespace YugiohShop
         {
             try
             {
-                using var conn = new SqlConnection(DbConfig.ConnectionString);
+                using var conn = new SqlConnection(AppConfiguration.ConnectionString);
                 conn.Open();
 
                 string sql = @"
-                    SELECT p.Name, d.Qty, d.LineTotal
+                    SELECT COALESCE(d.ProductName, p.Name) + CASE WHEN NULLIF(d.Rarity, N'') IS NULL THEN N'' ELSE N' [' + d.Rarity + N']' END AS Name, d.Qty, d.LineTotal
                     FROM SalesDetails d
                     INNER JOIN Products p ON d.ProductId = p.ProductId
                     WHERE d.SaleId = @SaleId";
@@ -189,13 +195,14 @@ namespace YugiohShop
 
         private void DgvOrders_CellClick(object sender, DataGridViewCellEventArgs e)
         {
-            if (e.RowIndex < 0) return;
+            if (e.RowIndex < 0 || e.ColumnIndex < 0) return;
 
             int saleId = Convert.ToInt32(dgvOrders.Rows[e.RowIndex].Cells["SaleId"].Value);
 
             if (dgvOrders.Columns[e.ColumnIndex].Name == "btnPrint")
             {
-                ReprintBill(saleId);
+                try { ReprintBill(saleId); }
+                catch (Exception) { MessageBox.Show("Không thể in lại hóa đơn. Hãy kiểm tra máy in."); }
             }
             else
             {
@@ -281,7 +288,7 @@ namespace YugiohShop
             DataTable invoiceInfo = new DataTable();
             DataTable detailsInfo = new DataTable();
 
-            using (var conn = new SqlConnection(DbConfig.ConnectionString))
+            using (var conn = new SqlConnection(AppConfiguration.ConnectionString))
             {
                 conn.Open();
                 using (var cmd = new SqlCommand("SELECT * FROM SalesInvoices WHERE SaleId = @id", conn))
@@ -290,7 +297,7 @@ namespace YugiohShop
                     new SqlDataAdapter(cmd).Fill(invoiceInfo);
                 }
 
-                using (var cmd = new SqlCommand("SELECT p.Name, d.Qty, d.UnitSellPrice, d.LineTotal FROM SalesDetails d JOIN Products p ON d.ProductId = p.ProductId WHERE d.SaleId = @id", conn))
+                using (var cmd = new SqlCommand("SELECT COALESCE(d.ProductName, p.Name) + CASE WHEN NULLIF(d.Rarity, N'') IS NULL THEN N'' ELSE N' [' + d.Rarity + N']' END AS Name, d.Qty, d.UnitSellPrice, d.LineTotal FROM SalesDetails d JOIN Products p ON d.ProductId = p.ProductId WHERE d.SaleId = @id", conn))
                 {
                     cmd.Parameters.AddWithValue("@id", saleId);
                     new SqlDataAdapter(cmd).Fill(detailsInfo);
@@ -300,13 +307,14 @@ namespace YugiohShop
             if (invoiceInfo.Rows.Count == 0) return;
 
             DataRow inv = invoiceInfo.Rows[0];
-            string custName = inv["CustomerName"] == DBNull.Value ? "Khách lẻ" : inv["CustomerName"].ToString();
+            string custName = string.IsNullOrWhiteSpace(inv["CustomerName"].ToString()) ? "Khách lẻ" : inv["CustomerName"].ToString()!;
+            bool isDemo = inv["Note"].ToString() == "Thanh toán QR demo";
             DateTime saleDate = Convert.ToDateTime(inv["SaleDate"]);
             decimal total = Convert.ToDecimal(inv["Total"]);
             decimal discount = Convert.ToDecimal(inv["Discount"]);
             int earnedPoints = Convert.ToInt32(inv["PointsEarned"]);
 
-            PrintDocument pd = new PrintDocument();
+            using PrintDocument pd = new PrintDocument();
             pd.DefaultPageSettings.PaperSize = new PaperSize("POS Receipt", 315, 600);
 
             pd.PrintPage += (sender, e) =>
@@ -323,7 +331,7 @@ namespace YugiohShop
                 StringFormat formatRight = new StringFormat { Alignment = StringAlignment.Far };
 
                 g.DrawString("VUATROICHO - YUGIOH SHOP", fontTitle, brush, center, y, formatCenter); y += 25;
-                g.DrawString("HÓA ĐƠN BÁN HÀNG (BẢN SAO)", fontBold, brush, center, y, formatCenter); y += 25;
+                g.DrawString(isDemo ? "HÓA ĐƠN DEMO (BẢN SAO)" : "HÓA ĐƠN BÁN HÀNG (BẢN SAO)", fontBold, brush, center, y, formatCenter); y += 25;
                 g.DrawString($"Mã HĐ: {saleId}", fontRegular, brush, left, y); y += 15;
                 g.DrawString($"Ngày : {saleDate:dd/MM/yyyy HH:mm}", fontRegular, brush, left, y); y += 15;
                 g.DrawString($"Khách: {custName}", fontRegular, brush, left, y); y += 20;

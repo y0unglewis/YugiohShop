@@ -1,4 +1,5 @@
-﻿using System;
+﻿using Microsoft.Data.SqlClient;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Data;
@@ -17,6 +18,7 @@ namespace YugiohShop
     public partial class FormProductEditor : Form
     {
         private int? editingProductId = null;
+        private readonly Dictionary<int, int> originalStocks = new();
 
         public FormProductEditor()
         {
@@ -79,8 +81,8 @@ namespace YugiohShop
                 picProduct.Image = null;
                 oldImage?.Dispose();
 
-                var ms = new System.IO.MemoryStream(File.ReadAllBytes(ofd.FileName));
-                picProduct.Image = Image.FromStream(ms);
+                using var source = Image.FromFile(ofd.FileName);
+                picProduct.Image = new Bitmap(source);
                 picProduct.SizeMode = PictureBoxSizeMode.Zoom;
             }
         }
@@ -89,87 +91,114 @@ namespace YugiohShop
         {
             try
             {
-                dgvVariants.EndEdit();
+                if (!dgvVariants.EndEdit()) return;
 
-                string code = txtCode.Text.Trim().Replace("'", "''");
-                string cardCode = txtCardCode.Text.Trim().Replace("'", "''");
-                string name = txtName.Text.Trim().Replace("'", "''");
+                string code = txtCode.Text.Trim();
+                string cardCode = txtCardCode.Text.Trim();
+                string name = txtName.Text.Trim();
                 string category = cbCategory.Text;
-                string attribute = cbAttribute.SelectedIndex == -1 ? "" : cbAttribute.Text;
-                string cardType = cbCardType.SelectedIndex == -1 ? "" : cbCardType.Text;
-                string imagePath = txtImagePath.Text.Trim().Replace("'", "''");
-                string note = txtNote.Text.Trim().Replace("'", "''");
-                int isActive = chkIsActive.Checked ? 1 : 0;
+                bool isSingle = category == "SingleCard";
+                string attribute = isSingle ? cbAttribute.Text : "";
+                string cardType = isSingle ? cbCardType.Text : "";
+                string imagePath = txtImagePath.Text.Trim();
+                string note = txtNote.Text.Trim();
 
-                if (code == "" || name == "")
+                if (code.Length == 0 || name.Length == 0 || !new[] { "SingleCard", "Pack", "FullBox" }.Contains(category))
                 {
-                    MessageBox.Show("Vui lòng nhập mã và tên sản phẩm!");
+                    MessageBox.Show("Vui lòng nhập mã, tên và loại sản phẩm hợp lệ!");
                     return;
                 }
 
-                int variantCount = dgvVariants.Rows
-                    .Cast<DataGridViewRow>()
-                    .Count(r => !r.IsNewRow);
-
-                if (variantCount == 0)
+                var variants = new List<(int? Id, string Rarity, decimal Sell, decimal Cost, int Stock)>();
+                var rarities = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (DataGridViewRow row in dgvVariants.Rows)
+                {
+                    if (row.IsNewRow) continue;
+                    string rarity = row.Cells["Rarity"].Value?.ToString() ?? "";
+                    if (string.IsNullOrWhiteSpace(rarity) || !rarities.Add(rarity) ||
+                        (isSingle && rarity == "Default") || (!isSingle && rarity != "Default") ||
+                        !decimal.TryParse(row.Cells["SellPrice"].Value?.ToString(), out decimal sell) ||
+                        !decimal.TryParse(row.Cells["CostPrice"].Value?.ToString(), out decimal cost) ||
+                        !int.TryParse(row.Cells["Stock"].Value?.ToString(), out int stock) ||
+                        sell < 0 || cost < 0 || stock < 0 || sell != decimal.Truncate(sell) || cost != decimal.Truncate(cost))
+                    {
+                        MessageBox.Show("Variant, độ hiếm, giá VNĐ hoặc tồn kho không hợp lệ.");
+                        return;
+                    }
+                    int? id = int.TryParse(row.Cells["VariantId"].Value?.ToString(), out int parsedId) ? parsedId : null;
+                    variants.Add((id, rarity, sell, cost, stock));
+                }
+                if (variants.Count == 0)
                 {
                     MessageBox.Show("Vui lòng thêm ít nhất 1 variant!");
                     return;
                 }
 
-                foreach (DataGridViewRow row in dgvVariants.Rows)
-                {
-                    if (row.IsNewRow) continue;
-
-                    decimal sellPrice = decimal.TryParse(row.Cells["SellPrice"].Value?.ToString(), out var sp) ? sp : 0;
-                    decimal costPrice = decimal.TryParse(row.Cells["CostPrice"].Value?.ToString(), out var cp) ? cp : 0;
-                    int stock = int.TryParse(row.Cells["Stock"].Value?.ToString(), out var st) ? st : 0;
-
-                    if (sellPrice < 0 || costPrice < 0 || stock < 0)
-                    {
-                        MessageBox.Show("Giá bán, Giá vốn và Tồn kho KHÔNG ĐƯỢC LÀ SỐ ÂM!", "Cảnh báo", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                        return; 
-                    }
-                }
-
+                using var connection = new SqlConnection(AppConfiguration.ConnectionString);
+                connection.Open();
+                using var transaction = connection.BeginTransaction();
+                bool isNew = !editingProductId.HasValue;
+                using var product = new SqlCommand(isNew ? @"
+                    INSERT INTO Products (Code, CardCode, Name, Category, Attribute, CardType, IsActive, CreatedAt, ImagePath, Note)
+                    OUTPUT INSERTED.ProductId
+                    VALUES (@code, @cardCode, @name, @category, @attribute, @cardType, @active, GETDATE(), @imagePath, @note)"
+                    : @"UPDATE Products SET Code=@code, CardCode=@cardCode, Name=@name, Category=@category,
+                    Attribute=@attribute, CardType=@cardType, IsActive=@active, ImagePath=@imagePath, Note=@note
+                    WHERE ProductId=@productId", connection, transaction);
+                product.Parameters.AddWithValue("@code", code);
+                product.Parameters.AddWithValue("@cardCode", cardCode);
+                product.Parameters.AddWithValue("@name", name);
+                product.Parameters.AddWithValue("@category", category);
+                product.Parameters.AddWithValue("@attribute", attribute);
+                product.Parameters.AddWithValue("@cardType", cardType);
+                product.Parameters.AddWithValue("@active", chkIsActive.Checked);
+                product.Parameters.AddWithValue("@imagePath", imagePath);
+                product.Parameters.AddWithValue("@note", note);
                 int productId;
-                if (editingProductId == null)
-                {
-                    string sqlInsert = $@"
-                INSERT INTO Products (Code, CardCode, Name, Category, Attribute, CardType, IsActive, CreatedAt, ImagePath, Note)
-                OUTPUT INSERTED.ProductId
-                VALUES (N'{code}', N'{cardCode}', N'{name}', N'{category}',
-                        N'{attribute}', N'{cardType}', {isActive}, GETDATE(), N'{imagePath}', N'{note}')";
-
-                    productId = Convert.ToInt32(DbHelper.Scalar(sqlInsert));
-                }
+                if (isNew) productId = Convert.ToInt32(product.ExecuteScalar());
                 else
                 {
-                    productId = editingProductId.Value;
-                    DbHelper.Execute($@"
-                UPDATE Products SET
-                    Code = N'{code}', CardCode = N'{cardCode}', Name = N'{name}',
-                    Category = N'{category}', Attribute = N'{attribute}', CardType = N'{cardType}',
-                    IsActive = {isActive}, ImagePath = N'{imagePath}', Note = N'{note}'
-                WHERE ProductId = {productId}");
-
-                    DbHelper.Execute($"DELETE FROM ProductVariants WHERE ProductId = {productId}");
+                    productId = editingProductId!.Value;
+                    product.Parameters.AddWithValue("@productId", productId);
+                    if (product.ExecuteNonQuery() != 1)
+                        throw new InvalidOperationException("Sản phẩm không còn tồn tại.");
                 }
 
-                foreach (DataGridViewRow row in dgvVariants.Rows)
+                // Reuse stored variant IDs and refuse to overwrite inventory changed since form opened.
+                var kept = variants.Where(v => v.Id.HasValue).Select(v => v.Id!.Value).ToHashSet();
+                foreach (var original in originalStocks.Where(pair => !kept.Contains(pair.Key)))
                 {
-                    string rarity = row.Cells["Rarity"].Value?.ToString() ?? "";
-                    decimal sellPrice = decimal.TryParse(row.Cells["SellPrice"].Value?.ToString(), out var sp) ? sp : 0;
-                    decimal costPrice = decimal.TryParse(row.Cells["CostPrice"].Value?.ToString(), out var cp) ? cp : 0;
-                    int stock = int.TryParse(row.Cells["Stock"].Value?.ToString(), out var st) ? st : 0;
-
-                    DbHelper.Execute($@"
-                INSERT INTO ProductVariants (ProductId, Rarity, SellPrice, CostPrice, Stock)
-                VALUES ({productId}, N'{rarity}',
-                        {sellPrice.ToString(CultureInfo.InvariantCulture)},
-                        {costPrice.ToString(CultureInfo.InvariantCulture)},
-                        {stock})");
+                    using var delete = new SqlCommand(
+                        "DELETE FROM ProductVariants WHERE VariantId=@id AND ProductId=@productId AND Stock=0 AND Stock=@originalStock",
+                        connection, transaction);
+                    delete.Parameters.AddWithValue("@id", original.Key);
+                    delete.Parameters.AddWithValue("@productId", productId);
+                    delete.Parameters.AddWithValue("@originalStock", original.Value);
+                    if (delete.ExecuteNonQuery() != 1)
+                        throw new InvalidOperationException("Chỉ được xóa variant đã hết hàng và chưa bị thay đổi. Vui lòng tải lại.");
                 }
+
+                foreach (var v in variants)
+                {
+                    using var cmd = new SqlCommand(v.Id.HasValue
+                        ? @"UPDATE ProductVariants SET Rarity=@rarity, SellPrice=@sell, CostPrice=@cost, Stock=@stock
+                            WHERE VariantId=@id AND ProductId=@productId AND Stock=@originalStock"
+                        : @"INSERT INTO ProductVariants (ProductId, Rarity, SellPrice, CostPrice, Stock)
+                            VALUES (@productId, @rarity, @sell, @cost, @stock)", connection, transaction);
+                    cmd.Parameters.AddWithValue("@productId", productId);
+                    cmd.Parameters.AddWithValue("@rarity", v.Rarity);
+                    cmd.Parameters.AddWithValue("@sell", v.Sell);
+                    cmd.Parameters.AddWithValue("@cost", v.Cost);
+                    cmd.Parameters.AddWithValue("@stock", v.Stock);
+                    if (v.Id.HasValue)
+                    {
+                        cmd.Parameters.AddWithValue("@id", v.Id.Value);
+                        cmd.Parameters.AddWithValue("@originalStock", originalStocks[v.Id.Value]);
+                    }
+                    if (cmd.ExecuteNonQuery() != 1)
+                        throw new InvalidOperationException("Tồn kho hoặc variant đã thay đổi. Hãy đóng và mở lại sản phẩm.");
+                }
+                transaction.Commit();
 
                 MessageBox.Show(editingProductId == null ? "Thêm thành công!" : "Sửa thành công!");
                 this.DialogResult = DialogResult.OK;
@@ -223,14 +252,15 @@ namespace YugiohShop
 
                 if (!string.IsNullOrEmpty(imagePath) && File.Exists(fullPath))
                 {
-                    using var ms = new System.IO.MemoryStream(File.ReadAllBytes(fullPath));
-                    picProduct.Image = Image.FromStream(ms);
+                    using var source = Image.FromFile(fullPath);
+                    picProduct.Image = new Bitmap(source);
                     picProduct.SizeMode = PictureBoxSizeMode.Zoom;
                 }
 
                 DataTable dtV = DbHelper.Query($"SELECT * FROM ProductVariants WHERE ProductId = {editingProductId} ORDER BY VariantId");
                 foreach (DataRow v in dtV.Rows)
                 {
+                    originalStocks[Convert.ToInt32(v["VariantId"])] = Convert.ToInt32(v["Stock"]);
                     dgvVariants.Rows.Add(v["VariantId"], v["Rarity"], v["SellPrice"], v["CostPrice"], v["Stock"]);
                 }
             }
@@ -307,10 +337,12 @@ namespace YugiohShop
 
             try
             {
-                string projectDir = Path.GetFullPath(
-                    Path.Combine(Application.StartupPath, "..", "..", ".."));
-
-                string barcodeDir = Path.Combine(projectDir, "barcodes");
+                if (cardCode.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                {
+                    MessageBox.Show("Mã sản phẩm chứa ký tự không hợp lệ cho tên file.");
+                    return;
+                }
+                string barcodeDir = Path.Combine(AppConfiguration.DataDirectory, "barcodes");
                 Directory.CreateDirectory(barcodeDir);
 
                 string fileName = $"barcode_{cardCode}.png";
@@ -381,9 +413,10 @@ namespace YugiohShop
 
             if (colName == "Stock" || colName == "SellPrice" || colName == "CostPrice")
             {
-                if (decimal.TryParse(e.FormattedValue.ToString(), out decimal val) && val < 0)
+                if (!decimal.TryParse(e.FormattedValue?.ToString(), out decimal val) || val < 0 || val != decimal.Truncate(val)
+                    || (colName == "Stock" && val > int.MaxValue))
                 {
-                    MessageBox.Show("Cấm nhập số âm! Vui lòng sửa lại.", "Cảnh báo", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show("Vui lòng nhập số nguyên không âm hợp lệ.", "Cảnh báo", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     e.Cancel = true; 
                 }
             }

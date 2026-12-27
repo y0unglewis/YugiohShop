@@ -1,41 +1,37 @@
 ﻿using Microsoft.Data.SqlClient;
-using System;
-using System.Collections.Generic;
 using System.Data;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
 
 namespace YugiohShop
 {
     public static class DbHelper
     {
-        public static  DataTable Query(string sql)
+        public static DataTable Query(string sql, params SqlParameter[] parameters)
         {
-            using var conn = new SqlConnection(DbConfig.ConnectionString);
-            using var da = new SqlDataAdapter(sql, conn);
-
+            using var conn = new SqlConnection(AppConfiguration.ConnectionString);
+            using var cmd = new SqlCommand(sql, conn);
+            cmd.Parameters.AddRange(parameters);
+            using var da = new SqlDataAdapter(cmd);
             var dt = new DataTable();
             da.Fill(dt);
             return dt;
         }
 
-        public static int Execute(string sql)
+        public static int Execute(string sql, params SqlParameter[] parameters)
         {
-            using var conn = new SqlConnection(DbConfig.ConnectionString);
+            using var conn = new SqlConnection(AppConfiguration.ConnectionString);
             using var cmd = new SqlCommand(sql, conn);
-
+            cmd.Parameters.AddRange(parameters);
             conn.Open();
             return cmd.ExecuteNonQuery();
         }
 
-        public static object Scalar(string sql)
+        public static object? Scalar(string sql, params SqlParameter[] parameters)
         {
-            using var conn = new SqlConnection(DbConfig.ConnectionString);
+            using var conn = new SqlConnection(AppConfiguration.ConnectionString);
             using var cmd = new SqlCommand(sql, conn);
+            cmd.Parameters.AddRange(parameters);
             conn.Open();
             return cmd.ExecuteScalar();
         }
-
     }
 }

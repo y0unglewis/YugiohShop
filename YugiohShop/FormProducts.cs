@@ -1,4 +1,5 @@
-﻿using Guna.UI2.WinForms;
+﻿using Microsoft.Data.SqlClient;
+using Guna.UI2.WinForms;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -129,22 +130,23 @@ namespace YugiohShop
                     LEFT JOIN ProductVariants v ON p.ProductId = v.ProductId
                     WHERE 1 = 1";
 
+                var parameters = new List<SqlParameter>();
                 if (!string.IsNullOrWhiteSpace(keyword))
                 {
-                    keyword = keyword.Replace("'", "''");
-                    sql += $" AND (p.Name LIKE N'%{keyword}%' OR p.CardCode LIKE '%{keyword}%')";
+                    sql += " AND (p.Name LIKE @keyword OR p.CardCode LIKE @keyword OR p.Code LIKE @keyword)";
+                    parameters.Add(new SqlParameter("@keyword", $"%{keyword}%"));
                 }
 
                 if (!string.IsNullOrWhiteSpace(category) && category != "Tất cả")
                 {
-                    category = category.Replace("'", "''");
-                    sql += $" AND p.Category = N'{category}'";
+                    sql += " AND p.Category = @category";
+                    parameters.Add(new SqlParameter("@category", category));
                 }
 
                 sql += @" GROUP BY p.ProductId, p.Code, p.Name, p.CardCode, p.Category, p.ImagePath, p.IsActive";
                 sql += @" ORDER BY p.Name ASC";
 
-                DataTable dt = DbHelper.Query(sql);
+                DataTable dt = DbHelper.Query(sql, parameters.ToArray());
 
                 foreach (DataRow row in dt.Rows)
                 {
@@ -363,7 +365,7 @@ namespace YugiohShop
 
         private Image GetNavIcon(Guna2Button btn, bool isActive)
         {
-            string iconDir = Path.GetFullPath(Path.Combine(Application.StartupPath, "..", "..", "..", "icons"));
+            string iconDir = Path.Combine(Application.StartupPath, "icons");
             string suffix = isActive ? "RoyalBlue" : "DimGray";
 
             string fileName = btn.Name switch

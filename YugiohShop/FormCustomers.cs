@@ -1,4 +1,5 @@
-﻿using System;
+﻿using Microsoft.Data.SqlClient;
+using System;
 using System.Data;
 using System.Drawing;
 using System.Windows.Forms;
@@ -63,7 +64,7 @@ namespace YugiohShop
             {
                 _isLoading = true;
 
-                keyword = keyword.Trim().Replace("'", "''");
+                keyword = keyword.Trim();
 
                 string sql = @"
             SELECT CustomerId, Phone, Name, Points, CreatedAt
@@ -72,18 +73,15 @@ namespace YugiohShop
 
                 if (!string.IsNullOrWhiteSpace(keyword))
                 {
-                    sql += $@"
-                AND (
-                    Phone LIKE N'%{keyword}%'
-                    OR Name LIKE N'%{keyword}%'
-                )";
+                    sql += " AND (Phone LIKE @keyword OR Name LIKE @keyword)";
                 }
 
                 sql += " ORDER BY CustomerId DESC";
 
-                DataTable dt = DbHelper.Query(sql);
+                DataTable dt = string.IsNullOrWhiteSpace(keyword) ? DbHelper.Query(sql)
+                    : DbHelper.Query(sql, new SqlParameter("@keyword", $"%{keyword}%"));
                 dgvCustomers.DataSource = dt;
-                dgvCustomers.ClearSelection();
+                ClearCustomerInputs();
             }
             catch (Exception ex)
             {
@@ -136,6 +134,7 @@ namespace YugiohShop
 
             if (IsSelectMode)
             {
+                dgvCustomers_CellClick(sender, e);
                 SelectCurrentCustomer();
                 return;
             }
@@ -159,17 +158,18 @@ namespace YugiohShop
                     return;
                 }
 
-                string phone = txtPhone.Text.Trim().Replace("'", "''");
-                string name = txtName.Text.Trim().Replace("'", "''");
+                string phone = txtPhone.Text.Trim();
+                string name = txtName.Text.Trim();
 
-                if (phone == "" || name == "")
+                if (phone.Length == 0 || phone.Length > 20 || !phone.All(c => c >= '0' && c <= '9') || name.Length == 0)
                 {
                     MessageBox.Show("Vui lòng nhập đầy đủ thông tin!");
                     return;
                 }
 
                 int count = Convert.ToInt32(DbHelper.Query(
-                    $"SELECT COUNT(*) FROM Customers WHERE Phone=N'{phone}' AND CustomerId<>{selectedCustomerId.Value}"
+                    "SELECT COUNT(*) FROM Customers WHERE Phone=@phone AND CustomerId<>@id",
+                    new SqlParameter("@phone", phone), new SqlParameter("@id", selectedCustomerId.Value)
                 ).Rows[0][0]);
 
                 if (count > 0)
@@ -179,7 +179,9 @@ namespace YugiohShop
                 }
 
                 if (DbHelper.Execute(
-                    $"UPDATE Customers SET Phone=N'{phone}', Name=N'{name}' WHERE CustomerId={selectedCustomerId.Value}"
+                    "UPDATE Customers SET Phone=@phone, Name=@name WHERE CustomerId=@id",
+                    new SqlParameter("@phone", phone), new SqlParameter("@name", name),
+                    new SqlParameter("@id", selectedCustomerId.Value)
                 ) > 0)
                 {
                     MessageBox.Show("Sửa thành công!");
@@ -197,23 +199,24 @@ namespace YugiohShop
         {
             try
             {
-                string phone = txtPhone.Text.Trim().Replace("'", "''");
-                string name = txtName.Text.Trim().Replace("'", "''");
+                string phone = txtPhone.Text.Trim();
+                string name = txtName.Text.Trim();
 
-                if (phone == "" || name == "")
+                if (phone.Length == 0 || phone.Length > 20 || !phone.All(c => c >= '0' && c <= '9') || name.Length == 0)
                 {
                     MessageBox.Show("Vui lòng nhập đầy đủ thông tin!");
                     return;
                 }
 
                 int count = Convert.ToInt32(DbHelper.Query(
-                    $"SELECT COUNT(*) FROM Customers WHERE Phone=N'{phone}'"
+                    "SELECT COUNT(*) FROM Customers WHERE Phone=@phone", new SqlParameter("@phone", phone)
                 ).Rows[0][0]);
 
                 if (count > 0) { MessageBox.Show("SĐT đã tồn tại!"); return; }
 
                 if (DbHelper.Execute(
-                    $"INSERT INTO Customers(Phone,Name,Points,CreatedAt) VALUES(N'{phone}',N'{name}',0,GETDATE())"
+                    "INSERT INTO Customers(Phone,Name,Points,CreatedAt) VALUES(@phone,@name,0,GETDATE())",
+                    new SqlParameter("@phone", phone), new SqlParameter("@name", name)
                 ) > 0)
                 {
                     MessageBox.Show("Thêm thành công!");
@@ -235,16 +238,28 @@ namespace YugiohShop
                 return;
             }
 
-            SelectedCustomerId = selectedCustomerId.Value;
-            SelectedCustomerPhone = txtPhone.Text.Trim();
-            SelectedCustomerName = txtName.Text.Trim();
+            try
+            {
+                var dt = DbHelper.Query("SELECT CustomerId, Phone, Name, Points FROM Customers WHERE CustomerId=@id",
+                    new SqlParameter("@id", selectedCustomerId.Value));
+                if (dt.Rows.Count != 1)
+                {
+                    MessageBox.Show("Khách hàng không còn tồn tại. Vui lòng tải lại.");
+                    return;
+                }
+                var row = dt.Rows[0];
+                SelectedCustomerId = selectedCustomerId.Value;
+                SelectedCustomerPhone = row["Phone"].ToString() ?? "";
+                SelectedCustomerName = row["Name"].ToString() ?? "";
+                SelectedCustomerPoints = Convert.ToInt32(row["Points"]);
 
-            int points = 0;
-            int.TryParse(lblPoints.Text.Trim(), out points);
-            SelectedCustomerPoints = points;
-
-            this.DialogResult = DialogResult.OK;
-            this.Close();
+                this.DialogResult = DialogResult.OK;
+                this.Close();
+            }
+            catch (Exception)
+            {
+                MessageBox.Show("Không thể lấy khách hàng. Hãy kiểm tra kết nối.");
+            }
         }
 
         private void btnDelete_Click(object sender, EventArgs e)

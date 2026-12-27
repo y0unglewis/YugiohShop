@@ -1,8 +1,8 @@
 ﻿using Microsoft.Data.SqlClient;
 using Microsoft.VisualBasic;
-using PayOS;
-using PayOS.Models;
-using PayOS.Models.V2.PaymentRequests;
+using ZXing;
+using ZXing.Common;
+using System.Drawing.Imaging;
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -22,7 +22,7 @@ namespace YugiohShop
     {
         private List<CartItem> cart = new List<CartItem>();
 
-        private int? selectedCartProductId = null;
+        private int? selectedCartVariantId = null;
         private int? selectedCustomerId = null;
         private int currentCustomerPoints = 0;
         private string currentCustomerName = "";
@@ -38,6 +38,11 @@ namespace YugiohShop
         private void FormSales_Load(object sender, EventArgs e)
         {
             SetupCartGrid();
+            txtCustomerPhone.TextChanged += (_, _) =>
+            {
+                if (selectedCustomerId != null && txtCustomerPhone.Text.Trim() != currentCustomerPhone)
+                    ResetCustomerInfo();
+            };
             LoadSalesProducts();
             LoadAllFilters();
             ResetCustomerInfo();
@@ -160,8 +165,8 @@ namespace YugiohShop
         {
             if (e.RowIndex < 0) return;
 
-            selectedCartProductId = Convert.ToInt32(
-                dgvCart.Rows[e.RowIndex].Cells["ProductId"].Value
+            selectedCartVariantId = Convert.ToInt32(
+                dgvCart.Rows[e.RowIndex].Cells["VariantId"].Value
             );
         }
 
@@ -169,10 +174,11 @@ namespace YugiohShop
         {
             if (dgvCart.SelectedRows.Count > 0)
             {
-                selectedCartProductId = Convert.ToInt32(
-                    dgvCart.SelectedRows[0].Cells["ProductId"].Value
+                selectedCartVariantId = Convert.ToInt32(
+                    dgvCart.SelectedRows[0].Cells["VariantId"].Value
                 );
             }
+            else selectedCartVariantId = null;
         }
 
         private void LoadAllFilters()
@@ -224,7 +230,7 @@ namespace YugiohShop
             {
                 flpSalesProducts.Controls.Clear();
 
-                using var conn = new SqlConnection(DbConfig.ConnectionString);
+                using var conn = new SqlConnection(AppConfiguration.ConnectionString);
                 conn.Open();
 
                 string sql = @"
@@ -236,7 +242,7 @@ namespace YugiohShop
             INNER JOIN ProductVariants v ON p.ProductId = v.ProductId
             WHERE p.IsActive = 1
             AND v.Stock > 0
-            AND (p.Name LIKE @keyword OR p.CardCode LIKE @keyword)";
+            AND (p.Name LIKE @keyword OR p.CardCode LIKE @keyword OR p.Code LIKE @keyword)";
 
                 if (category != "Tất cả")
                     sql += " AND p.Category = @category";
@@ -361,11 +367,11 @@ namespace YugiohShop
             ShowVariantPicker(productId);
         }
 
-        private void ShowVariantPicker(int productId)
+        private bool ShowVariantPicker(int productId, bool respectRarityFilter = true)
         {
             try
             {
-                using var conn = new SqlConnection(DbConfig.ConnectionString);
+                using var conn = new SqlConnection(AppConfiguration.ConnectionString);
                 conn.Open();
 
                 string sql = @"
@@ -373,25 +379,29 @@ namespace YugiohShop
                    p.Name, p.Code, p.CardCode
             FROM ProductVariants v
             INNER JOIN Products p ON p.ProductId = v.ProductId
-            WHERE v.ProductId = @productId AND v.Stock > 0
+            WHERE v.ProductId = @productId AND p.IsActive = 1 AND v.Stock > 0
             ORDER BY v.SellPrice";
 
+                if (respectRarityFilter && cbRarityFilter.SelectedIndex > 0)
+                    sql = sql.Replace("ORDER BY v.SellPrice", "AND v.Rarity = @rarity ORDER BY v.SellPrice");
                 using var cmd = new SqlCommand(sql, conn);
                 cmd.Parameters.AddWithValue("@productId", productId);
+                if (respectRarityFilter && cbRarityFilter.SelectedIndex > 0)
+                    cmd.Parameters.AddWithValue("@rarity", cbRarityFilter.Text);
 
                 var dt = new DataTable();
                 new SqlDataAdapter(cmd).Fill(dt);
 
                 if (dt.Rows.Count == 0)
                 {
-                    MessageBox.Show("Sản phẩm này đã hết tất cả các loại!");
-                    return;
+                    MessageBox.Show("Không còn variant phù hợp có tồn kho.");
+                    return false;
                 }
 
                 if (dt.Rows.Count == 1)
                 {
                     var r = dt.Rows[0];
-                    AddToCart(new CartItem
+                    return AddToCart(new CartItem
                     {
                         ProductId = productId,
                         VariantId = Convert.ToInt32(r["VariantId"]),
@@ -404,7 +414,6 @@ namespace YugiohShop
                         Stock = Convert.ToInt32(r["Stock"]),
                         Quantity = 1
                     }, 1);
-                    return;
                 }
 
                 using Form popup = new Form();
@@ -438,7 +447,7 @@ namespace YugiohShop
 
                     btn.Click += (s, ev) =>
                     {
-                        AddToCart(new CartItem
+                        bool added = AddToCart(new CartItem
                         {
                             ProductId = productId,
                             VariantId = variantId,
@@ -451,35 +460,42 @@ namespace YugiohShop
                             Stock = stock,
                             Quantity = 1
                         }, 1);
-                        popup.Close();
+                        if (added) popup.DialogResult = DialogResult.OK;
                     };
 
                     popup.Controls.Add(btn);
                     y += 46;
                 }
 
-                popup.ShowDialog(this);
+                return popup.ShowDialog(this) == DialogResult.OK;
             }
             catch (Exception ex)
             {
                 MessageBox.Show("Lỗi chọn variant: " + ex.Message);
+                return false;
             }
         }
 
-        private void AddToCart(CartItem product, int quantity)
+        private bool AddToCart(CartItem product, int quantity)
         {
-            if (quantity <= 0) return;
+            if (quantity <= 0) return false;
 
             var existing = cart.FirstOrDefault(x => x.VariantId == product.VariantId);
 
             if (existing != null)
             {
-                if (existing.Quantity + quantity > existing.Stock)
+                if (existing.SellPrice != product.SellPrice || existing.CostPrice != product.CostPrice)
+                {
+                    MessageBox.Show("Giá đã thay đổi. Hãy xóa dòng cũ khỏi giỏ và thêm lại.");
+                    return false;
+                }
+                if ((long)existing.Quantity + quantity > product.Stock)
                 {
                     MessageBox.Show("Số lượng vượt quá tồn kho!");
-                    return;
+                    return false;
                 }
 
+                existing.Stock = product.Stock;
                 existing.Quantity += quantity;
             }
             else
@@ -487,7 +503,7 @@ namespace YugiohShop
                 if (quantity > product.Stock)
                 {
                     MessageBox.Show("Số lượng vượt quá tồn kho!");
-                    return;
+                    return false;
                 }
 
                 cart.Add(new CartItem
@@ -506,10 +522,12 @@ namespace YugiohShop
             }
 
             BindCart();
+            return true;
         }
 
         private void BindCart()
         {
+            int? previousVariantId = selectedCartVariantId;
             dgvCart.DataSource = null;
             dgvCart.DataSource = cart.Select(x => new
             {
@@ -525,12 +543,15 @@ namespace YugiohShop
             if (dgvCart.Rows.Count > 0)
             {
                 dgvCart.ClearSelection();
-                dgvCart.Rows[0].Selected = true;
-                selectedCartProductId = Convert.ToInt32(dgvCart.Rows[0].Cells["ProductId"].Value);
+                var row = dgvCart.Rows.Cast<DataGridViewRow>()
+                    .FirstOrDefault(r => Convert.ToInt32(r.Cells["VariantId"].Value) == previousVariantId)
+                    ?? dgvCart.Rows[0];
+                row.Selected = true;
+                selectedCartVariantId = Convert.ToInt32(row.Cells["VariantId"].Value);
             }
             else
             {
-                selectedCartProductId = null;
+                selectedCartVariantId = null;
             }
 
             UpdateCartSummary();
@@ -623,7 +644,7 @@ namespace YugiohShop
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
             {
                 cart.Clear();
-                selectedCartProductId = null;
+                selectedCartVariantId = null;
                 BindCart();
             }
         }
@@ -657,12 +678,9 @@ namespace YugiohShop
 
             try
             {
-                string sql = $@"
-            SELECT CustomerId, Name, Points
-            FROM Customers
-            WHERE Phone = N'{phone}'";
-
-                DataTable dt = DbHelper.Query(sql);
+                ResetCustomerInfo();
+                const string sql = @"SELECT CustomerId, Name, Points FROM Customers WHERE Phone = @phone";
+                DataTable dt = DbHelper.Query(sql, new SqlParameter("@phone", phone));
 
                 if (dt.Rows.Count > 0)
                 {
@@ -731,47 +749,20 @@ namespace YugiohShop
 
         private void UpdateCartSummary()
         {
-            decimal subTotal = cart.Sum(x => x.LineTotal);
+            var totals = CalculateTotals();
+            if (!txtUsePoints.Focused && txtUsePoints.Text != totals.UsedPoints.ToString())
+                txtUsePoints.Text = totals.UsedPoints.ToString();
+            lblSubTotalValue.Text = totals.SubTotal.ToString("N0") + " đ";
+            lblFinalTotalValue.Text = totals.Total.ToString("N0") + " đ";
+            lblEarnedPointsValue.Text = totals.EarnedPoints.ToString();
+        }
 
-            decimal manualDiscount = 0;
-            decimal.TryParse(txtDiscount.Text.Trim(), out manualDiscount);
-
-            if (manualDiscount < 0) manualDiscount = 0;
-            if (manualDiscount > subTotal) manualDiscount = subTotal;
-
-            decimal afterManualDiscount = subTotal - manualDiscount;
-
-            int usedPoints = 0;
-            int.TryParse(txtUsePoints.Text.Trim(), out usedPoints);
-
-            if (selectedCustomerId == null)
-            {
-                usedPoints = 0;
-                if (txtUsePoints.Text != "0")
-                    txtUsePoints.Text = "0";
-            }
-
-            if (usedPoints < 0) usedPoints = 0;
-            if (usedPoints > currentCustomerPoints) usedPoints = currentCustomerPoints;
-            if (usedPoints > afterManualDiscount) usedPoints = (int)afterManualDiscount;
-
-            if (txtUsePoints.Text != usedPoints.ToString())
-                txtUsePoints.Text = usedPoints.ToString();
-
-            decimal pointDiscount = usedPoints; 
-            decimal finalTotal = afterManualDiscount - pointDiscount;
-
-            if (finalTotal < 0) finalTotal = 0;
-
-            int earnedPoints = 0;
-            if (selectedCustomerId != null && finalTotal >= 100000)
-            {
-                earnedPoints = (int)(finalTotal / 1000);
-            }
-
-            lblSubTotalValue.Text = subTotal.ToString("N0") + " đ";
-            lblFinalTotalValue.Text = finalTotal.ToString("N0") + " đ";
-            lblEarnedPointsValue.Text = earnedPoints.ToString();
+        private CheckoutTotals CalculateTotals()
+        {
+            decimal.TryParse(txtDiscount.Text.Trim(), out decimal discount);
+            int.TryParse(txtUsePoints.Text.Trim(), out int points);
+            return CheckoutTotals.Calculate(cart.Sum(x => x.LineTotal), discount, points,
+                currentCustomerPoints, selectedCustomerId.HasValue);
         }
 
         private void txtDiscount_TextChanged(object sender, EventArgs e)
@@ -783,8 +774,8 @@ namespace YugiohShop
         {
             if (e.RowIndex < 0) return;
 
-            int productId = Convert.ToInt32(dgvCart.Rows[e.RowIndex].Cells["ProductId"].Value);
-            var item = cart.FirstOrDefault(x => x.ProductId == productId);
+            int variantId = Convert.ToInt32(dgvCart.Rows[e.RowIndex].Cells["VariantId"].Value);
+            var item = cart.FirstOrDefault(x => x.VariantId == variantId);
 
             if (item == null) return;
 
@@ -795,7 +786,12 @@ namespace YugiohShop
 
             if (int.TryParse(input, out int newQty))
             {
-                if (newQty <= 0)
+                if (newQty < 0)
+                {
+                    MessageBox.Show("Số lượng không được âm.");
+                    return;
+                }
+                if (newQty == 0)
                 {
                     cart.Remove(item);
                 }
@@ -813,12 +809,12 @@ namespace YugiohShop
             }
         }
 
-        private CartItem GetSelectedCartItem()
+        private CartItem? GetSelectedCartItem()
         {
-            if (selectedCartProductId == null)
+            if (selectedCartVariantId == null)
                 return null;
 
-            return cart.FirstOrDefault(x => x.ProductId == selectedCartProductId.Value);
+            return cart.FirstOrDefault(x => x.VariantId == selectedCartVariantId.Value);
         }
 
         private void lblDiscountText_Click(object sender, EventArgs e)
@@ -909,6 +905,8 @@ namespace YugiohShop
             txtScan.KeyDown += (s, ev) =>
             {
                 if (ev.KeyCode != Keys.Enter) return;
+                ev.Handled = true;
+                ev.SuppressKeyPress = true;
 
                 string barcode = txtScan.Text.Trim();
                 txtScan.Clear();
@@ -916,7 +914,7 @@ namespace YugiohShop
 
                 try
                 {
-                    using var conn = new SqlConnection(DbConfig.ConnectionString);
+                    using var conn = new SqlConnection(AppConfiguration.ConnectionString);
                     conn.Open();
 
                     string sql = @"
@@ -945,6 +943,8 @@ namespace YugiohShop
                         timers.Tick += (ts, te) =>
                         {
                             timers.Stop();
+                            timers.Dispose();
+                            if (popup.IsDisposed) return;
                             lblIcon.Text = "📷";
                             lblStatus.Text = "Đang chờ quét mã...";
                             lblStatus.ForeColor = Color.RoyalBlue;
@@ -955,22 +955,29 @@ namespace YugiohShop
                         return;
                     }
 
+                    if (dt.Rows.Count > 1)
+                    {
+                        lblStatus.Text = "Mã trùng nhiều sản phẩm. Hãy chọn trực tiếp trong danh sách.";
+                        lblStatus.ForeColor = Color.Red;
+                        return;
+                    }
                     int productId = Convert.ToInt32(dt.Rows[0]["ProductId"]);
                     string productName = dt.Rows[0]["Name"].ToString();
 
                     lblIcon.Text = "✅";
                     lblStatus.Text = $"Tìm thấy: {productName}";
                     lblStatus.ForeColor = Color.Green;
-                    lblResult.Text = "Đã thêm vào giỏ!";
-                    lblResult.ForeColor = Color.SeaGreen;
-
-                    ShowVariantPicker(productId);
+                    bool added = ShowVariantPicker(productId, respectRarityFilter: false);
+                    lblResult.Text = added ? "Đã thêm vào giỏ!" : "Chưa thêm vào giỏ.";
+                    lblResult.ForeColor = added ? Color.SeaGreen : Color.DimGray;
 
                     var timer = new System.Windows.Forms.Timer();
                     timer.Interval = 1500;
                     timer.Tick += (ts, te) =>
                     {
                         timer.Stop();
+                        timer.Dispose();
+                        if (popup.IsDisposed) return;
                         lblIcon.Text = "📷";
                         lblStatus.Text = "Đang chờ quét mã...";
                         lblStatus.ForeColor = Color.RoyalBlue;
@@ -999,198 +1006,148 @@ namespace YugiohShop
             popup.ShowDialog(this);
         }
 
-        private async Task<bool> ShowQRPaymentPopupAsync(decimal amount)
+        private bool ShowDemoQrPaymentPopup(decimal amount)
         {
-            int orderCode = (int)DateTimeOffset.Now.ToUnixTimeSeconds();
-            string description = "YGO " + orderCode.ToString();
-
-            //You can put your PayOS info here
-            PayOSClient payOS = new PayOSClient("ClientID", "APIKey", "ChecksumKey");
-
-            try
+            if (!AppConfiguration.DemoQrEnabled)
             {
-                CreatePaymentLinkRequest paymentData = new CreatePaymentLinkRequest
-                {
-                    OrderCode = orderCode,
-                    Amount = (int)amount,
-                    Description = description,
-                    CancelUrl = "http://localhost/cancel", 
-                    ReturnUrl = "http://localhost/success"
-                };
-
-                var createPayment = await payOS.PaymentRequests.CreateAsync(paymentData);
-
-                Form popup = new Form();
-                popup.Text = "Quét mã QR để thanh toán";
-                popup.Size = new Size(350, 450);
-                popup.StartPosition = FormStartPosition.CenterParent;
-                popup.FormBorderStyle = FormBorderStyle.Sizable;
-                popup.BackColor = Color.White;
-                popup.MaximizeBox = false;
-                popup.MinimizeBox = false;
-
-                PictureBox picQR = new PictureBox();
-                picQR.Size = new Size(250, 250);
-                picQR.Location = new Point(40, 20);
-                picQR.SizeMode = PictureBoxSizeMode.Zoom;
-
-                string qrData = createPayment.QrCode;
-                picQR.LoadAsync($"https://api.qrserver.com/v1/create-qr-code/?size=250x250&data={Uri.EscapeDataString(qrData)}");
-
-                Label lblAmount = new Label();
-                lblAmount.Text = $"Số tiền: {amount:N0} đ";
-                lblAmount.Font = new Font("Be Vietnam Pro", 14, FontStyle.Bold);
-                lblAmount.ForeColor = Color.RoyalBlue;
-                lblAmount.TextAlign = ContentAlignment.MiddleCenter;
-                lblAmount.Location = new Point(10, 280);
-                lblAmount.Size = new Size(310, 30);
-
-                Label lblStatus = new Label();
-                lblStatus.Text = "Đang chờ khách quét mã...";
-                lblStatus.Font = new Font("Be Vietnam Pro", 10, FontStyle.Italic);
-                lblStatus.ForeColor = Color.DimGray;
-                lblStatus.TextAlign = ContentAlignment.MiddleCenter;
-                lblStatus.Location = new Point(10, 320);
-                lblStatus.Size = new Size(310, 30);
-
-                Button btnCancel = new Button();
-                btnCancel.Text = "Hủy giao dịch QR";
-                btnCancel.Location = new Point(100, 360);
-                btnCancel.Size = new Size(130, 35);
-                btnCancel.Click += (s, ev) => popup.Close();
-
-                popup.Controls.Add(picQR);
-                popup.Controls.Add(lblAmount);
-                popup.Controls.Add(lblStatus);
-                popup.Controls.Add(btnCancel);
-
-                System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
-                timer.Interval = 3000;
-                bool isPaid = false;
-
-                timer.Tick += async (s, e) =>
-                {
-                    try
-                    {
-                        var info = await payOS.PaymentRequests.GetAsync(orderCode);
-
-                        lblStatus.Text = $"Trạng thái: {info.Status}...";
-
-                        string currentStatus = info.Status.ToString().ToUpper();
-
-                        if (currentStatus == "PAID" || currentStatus == "SUCCESS")
-                        {
-                            timer.Stop();
-                            isPaid = true;
-                            lblStatus.Text = "✅ ĐÃ NHẬN TIỀN THÀNH CÔNG!";
-                            lblStatus.ForeColor = Color.Green;
-
-                            await Task.Delay(1000);
-                            popup.DialogResult = DialogResult.OK;
-                            popup.Close();
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        lblStatus.Text = "Lỗi check: " + ex.Message;
-                        lblStatus.ForeColor = Color.Red;
-                    }
-                };
-
-                timer.Start();
-                popup.FormClosed += (s, e) => timer.Stop();
-
-                popup.ShowDialog(this);
-                return isPaid;
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show("Lỗi tạo mã QR PayOS: " + ex.Message);
+                MessageBox.Show("Thanh toán QR thật đã được tắt vì đây là đồ án demo. "
+                    + "Để thử mô phỏng QR, xem README.");
                 return false;
             }
+
+            using var popup = new Form
+            {
+                Text = "Mô phỏng thanh toán QR — không chuyển tiền",
+                Size = new Size(410, 460),
+                StartPosition = FormStartPosition.CenterParent,
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                MaximizeBox = false,
+                MinimizeBox = false,
+                BackColor = Color.White
+            };
+            // This is NOT a bank QR code and never leaves this machine.
+            var writer = new BarcodeWriterPixelData
+            {
+                Format = BarcodeFormat.QR_CODE,
+                Options = new EncodingOptions { Width = 220, Height = 220, Margin = 2 }
+            };
+            var pixels = writer.Write($"YUGIOHSHOP-DEMO:{Guid.NewGuid():N}");
+            using var bitmap = new Bitmap(pixels.Width, pixels.Height, PixelFormat.Format32bppRgb);
+            var data = bitmap.LockBits(new Rectangle(0, 0, bitmap.Width, bitmap.Height),
+                ImageLockMode.WriteOnly, bitmap.PixelFormat);
+            try { System.Runtime.InteropServices.Marshal.Copy(pixels.Pixels, 0, data.Scan0, pixels.Pixels.Length); }
+            finally { bitmap.UnlockBits(data); }
+
+            popup.Controls.Add(new PictureBox
+            {
+                Image = bitmap, SizeMode = PictureBoxSizeMode.Zoom, Location = new Point(86, 15), Size = new Size(220, 220)
+            });
+            popup.Controls.Add(new Label
+            {
+                Text = $"DEMO — {amount:N0} đ\nKhông chuyển tiền thật. Chỉ lưu đơn thử nghiệm.",
+                TextAlign = ContentAlignment.MiddleCenter, Location = new Point(10, 245),
+                Size = new Size(375, 70), ForeColor = Color.DarkRed
+            });
+            var confirm = new Button { Text = "Xác nhận mô phỏng", DialogResult = DialogResult.OK,
+                Location = new Point(25, 335), Size = new Size(175, 40) };
+            var cancel = new Button { Text = "Hủy", DialogResult = DialogResult.Cancel,
+                Location = new Point(215, 335), Size = new Size(150, 40) };
+            popup.Controls.Add(confirm);
+            popup.Controls.Add(cancel);
+            popup.CancelButton = cancel;
+            return popup.ShowDialog(this) == DialogResult.OK;
         }
 
-        private async void btnQR_Click(object sender, EventArgs e)
+        private bool isProcessingOrder;
+
+        private void btnQR_Click(object sender, EventArgs e) => ProcessOrder(true);
+        private void btnCash_Click(object sender, EventArgs e) => ProcessOrder(false);
+
+        private void ProcessOrder(bool isQR)
         {
-            await ProcessOrder(true);
+            if (isProcessingOrder) return;
+            isProcessingOrder = true;
+            try { ProcessOrderCore(isQR); }
+            catch (Exception) { MessageBox.Show("Không thể hoàn tất thao tác. Kiểm tra lịch sử đơn trước khi thử lại."); }
+            finally { isProcessingOrder = false; }
         }
 
-        private async void btnCash_Click(object sender, EventArgs e)
-        {
-            await ProcessOrder(false);
-        }
-
-        private async Task ProcessOrder(bool isQR)
+        private void ProcessOrderCore(bool isQR)
         {
             if (cart.Count == 0)
             {
-                MessageBox.Show("Giỏ hàng đang trống!", "Cảnh báo", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show("Giỏ hàng đang trống!");
                 return;
             }
-
-            string paymentMethod = isQR ? "Quét mã QR" : "Tiền mặt";
-            DialogResult confirm = MessageBox.Show(
-                $"Xác nhận thanh toán đơn hàng này bằng hình thức {paymentMethod}?",
-                "Xác nhận thanh toán",
-                MessageBoxButtons.YesNo,
-                MessageBoxIcon.Question
-            );
-
-            if (confirm != DialogResult.Yes)
+            if (CurrentUser.UserId <= 0)
             {
+                MessageBox.Show("Vui lòng đăng nhập lại.");
                 return;
             }
-
-            decimal subTotal = cart.Sum(x => x.LineTotal);
-
-            decimal manualDiscount = 0;
-            decimal.TryParse(txtDiscount.Text.Trim(), out manualDiscount);
-
-            if (manualDiscount < 0) manualDiscount = 0;
-            if (manualDiscount > subTotal) manualDiscount = subTotal;
-
-            decimal afterManualDiscount = subTotal - manualDiscount;
-
-            int usedPoints = 0;
-            int.TryParse(txtUsePoints.Text.Trim(), out usedPoints);
-
-            if (selectedCustomerId == null)
+            if (!decimal.TryParse(string.IsNullOrWhiteSpace(txtDiscount.Text) ? "0" : txtDiscount.Text.Trim(), out decimal inputDiscount) ||
+                inputDiscount < 0 || inputDiscount > cart.Sum(x => x.LineTotal) ||
+                inputDiscount != decimal.Truncate(inputDiscount))
             {
-                usedPoints = 0;
+                MessageBox.Show("Giảm giá phải là số tiền VNĐ hợp lệ, không vượt quá tạm tính.");
+                return;
             }
-
-            if (usedPoints < 0) usedPoints = 0;
-            if (usedPoints > currentCustomerPoints) usedPoints = currentCustomerPoints;
-            if (usedPoints > afterManualDiscount) usedPoints = (int)afterManualDiscount;
-
+            if (selectedCustomerId.HasValue &&
+                (!int.TryParse(string.IsNullOrWhiteSpace(txtUsePoints.Text) ? "0" : txtUsePoints.Text.Trim(), out int inputPoints) ||
+                 inputPoints < 0 || inputPoints > currentCustomerPoints ||
+                 inputPoints > cart.Sum(x => x.LineTotal) - inputDiscount))
+            {
+                MessageBox.Show("Điểm sử dụng không hợp lệ.");
+                return;
+            }
+            var totals = CalculateTotals();
+            decimal subTotal = totals.SubTotal;
+            decimal manualDiscount = totals.ManualDiscount;
+            int usedPoints = totals.UsedPoints;
             decimal pointDiscount = usedPoints;
-            decimal finalTotal = afterManualDiscount - pointDiscount;
+            decimal finalTotal = totals.Total;
+            int earnedPoints = totals.EarnedPoints;
 
-            if (finalTotal < 0) finalTotal = 0;
-
-            int earnedPoints = 0;
-            if (selectedCustomerId != null && finalTotal >= 100000)
+            if (cart.Any(item => item.Quantity <= 0 || item.SellPrice < 0 || item.CostPrice < 0 ||
+                item.SellPrice != decimal.Truncate(item.SellPrice)))
             {
-                earnedPoints = (int)(finalTotal / 1000);
+                MessageBox.Show("Giỏ hàng có số lượng hoặc giá không hợp lệ. Vui lòng kiểm tra lại.");
+                return;
             }
 
-            if (isQR && finalTotal > 0)
+            if (isQR)
             {
-                bool isPaid = await ShowQRPaymentPopupAsync(finalTotal);
-
-                if (!isPaid)
-                {
-                    MessageBox.Show("Giao dịch QR đã bị hủy. Đơn hàng chưa được lưu.", "Thông báo");
-                    return;
-                }
+                if (!ShowDemoQrPaymentPopup(finalTotal)) return;
             }
+            else if (MessageBox.Show($"Xác nhận thanh toán tiền mặt {finalTotal:N0} đ?",
+                "Xác nhận", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                return;
 
-            using SqlConnection conn = new SqlConnection(DbConfig.ConnectionString);
-            conn.Open();
-            SqlTransaction tran = conn.BeginTransaction();
-
+            int saleId;
             try
             {
+                using var conn = new SqlConnection(AppConfiguration.ConnectionString);
+                conn.Open();
+                using var tran = conn.BeginTransaction();
+                using (var userCheck = new SqlCommand("SELECT COUNT(*) FROM Users WHERE UserId=@id AND IsActive=1", conn, tran))
+                {
+                    userCheck.Parameters.AddWithValue("@id", CurrentUser.UserId);
+                    if (Convert.ToInt32(userCheck.ExecuteScalar()) != 1)
+                        throw new InvalidOperationException("Tài khoản không còn hoạt động.");
+                }
+                int actualPoints = 0;
+                if (selectedCustomerId.HasValue)
+                {
+                    using var checkCustomer = new SqlCommand(
+                        "SELECT Points FROM Customers WITH (UPDLOCK, HOLDLOCK) WHERE CustomerId = @id", conn, tran);
+                    checkCustomer.Parameters.AddWithValue("@id", selectedCustomerId.Value);
+                    var result = checkCustomer.ExecuteScalar();
+                    if (result == null || result == DBNull.Value)
+                        throw new InvalidOperationException("Khách hàng không còn tồn tại. Vui lòng chọn lại.");
+                    actualPoints = Convert.ToInt32(result);
+                    if (actualPoints < usedPoints)
+                        throw new InvalidOperationException("Điểm khách hàng đã thay đổi. Vui lòng tìm lại khách hàng.");
+                }
+
                 string sqlInvoice = @"
                                     INSERT INTO SalesInvoices
                                     (SaleDate, CustomerId, CustomerName, CustomerPhone, UserId, SubTotal, Discount, Total, PointsEarned, Note)
@@ -1207,21 +1164,24 @@ namespace YugiohShop
                 cmdInvoice.Parameters.AddWithValue("@Discount", manualDiscount + pointDiscount);
                 cmdInvoice.Parameters.AddWithValue("@Total", finalTotal);
                 cmdInvoice.Parameters.AddWithValue("@PointsEarned", earnedPoints);
-                cmdInvoice.Parameters.AddWithValue("@Note", isQR ? "Thanh toán QR PayOS" : "Thanh toán Tiền mặt");
+                cmdInvoice.Parameters.AddWithValue("@Note", isQR ? "Thanh toán QR demo" : "Thanh toán Tiền mặt");
 
-                int saleId = Convert.ToInt32(cmdInvoice.ExecuteScalar());
+                saleId = Convert.ToInt32(cmdInvoice.ExecuteScalar());
 
                 foreach (var item in cart)
                 {
                     string sqlDetail = @"
                                     INSERT INTO SalesDetails
-                                    (SaleId, ProductId, Qty, UnitSellPrice, UnitCostPrice, LineTotal)
+                                    (SaleId, ProductId, VariantId, ProductName, Rarity, Qty, UnitSellPrice, UnitCostPrice, LineTotal)
                                     VALUES
-                                    (@SaleId, @ProductId, @Qty, @UnitSellPrice, @UnitCostPrice, @LineTotal)";
+                                    (@SaleId, @ProductId, @VariantId, @ProductName, @Rarity, @Qty, @UnitSellPrice, @UnitCostPrice, @LineTotal)";
 
                     using SqlCommand cmdDetail = new SqlCommand(sqlDetail, conn, tran);
                     cmdDetail.Parameters.AddWithValue("@SaleId", saleId);
                     cmdDetail.Parameters.AddWithValue("@ProductId", item.ProductId);
+                    cmdDetail.Parameters.AddWithValue("@VariantId", item.VariantId);
+                    cmdDetail.Parameters.AddWithValue("@ProductName", item.Name);
+                    cmdDetail.Parameters.AddWithValue("@Rarity", item.Rarity);
                     cmdDetail.Parameters.AddWithValue("@Qty", item.Quantity);
                     cmdDetail.Parameters.AddWithValue("@UnitSellPrice", item.SellPrice);
                     cmdDetail.Parameters.AddWithValue("@UnitCostPrice", item.CostPrice);
@@ -1231,22 +1191,27 @@ namespace YugiohShop
                     string sqlStock = @"
                                     UPDATE ProductVariants
                                     SET Stock = Stock - @Qty
-                                    WHERE VariantId = @VariantId AND Stock >= @Qty";
+                                    WHERE VariantId = @VariantId AND ProductId = @ProductId AND Stock >= @Qty
+                                      AND SellPrice = @SellPrice AND CostPrice = @CostPrice
+                                      AND EXISTS (SELECT 1 FROM Products p WHERE p.ProductId = @ProductId AND p.IsActive = 1)";
 
                     using SqlCommand cmdStock = new SqlCommand(sqlStock, conn, tran);
                     cmdStock.Parameters.AddWithValue("@Qty", item.Quantity);
                     cmdStock.Parameters.AddWithValue("@VariantId", item.VariantId);
+                    cmdStock.Parameters.AddWithValue("@ProductId", item.ProductId);
+                    cmdStock.Parameters.AddWithValue("@SellPrice", item.SellPrice);
+                    cmdStock.Parameters.AddWithValue("@CostPrice", item.CostPrice);
 
                     int stockUpdated = cmdStock.ExecuteNonQuery();
-                    if (stockUpdated == 0)
+                    if (stockUpdated != 1)
                     {
-                        throw new Exception($"'{item.Name} - {item.Rarity}' không đủ tồn kho!");
+                        throw new Exception($"'{item.Name} - {item.Rarity}' không đủ tồn kho hoặc giá/trạng thái đã thay đổi! Vui lòng cập nhật giỏ.");
                     }
                 }
 
                 if (selectedCustomerId != null)
                 {
-                    int newBalance = currentCustomerPoints - usedPoints + earnedPoints;
+                    int newBalance = checked(actualPoints - usedPoints + earnedPoints);
 
                     string sqlUpdateCustomer = @"
                                                 UPDATE Customers
@@ -1256,7 +1221,7 @@ namespace YugiohShop
                     using SqlCommand cmdUpdateCustomer = new SqlCommand(sqlUpdateCustomer, conn, tran);
                     cmdUpdateCustomer.Parameters.AddWithValue("@NewPoints", newBalance);
                     cmdUpdateCustomer.Parameters.AddWithValue("@CustomerId", selectedCustomerId.Value);
-                    cmdUpdateCustomer.ExecuteNonQuery();
+                    if (cmdUpdateCustomer.ExecuteNonQuery() != 1) throw new InvalidOperationException("Không thể cập nhật điểm.");
 
                     if (usedPoints > 0)
                     {
@@ -1271,7 +1236,7 @@ namespace YugiohShop
                         cmdRedeem.Parameters.AddWithValue("@SaleId", saleId);
                         cmdRedeem.Parameters.AddWithValue("@Type", "Redeem");
                         cmdRedeem.Parameters.AddWithValue("@PointsChange", -usedPoints);
-                        cmdRedeem.Parameters.AddWithValue("@BalanceAfter", currentCustomerPoints - usedPoints);
+                        cmdRedeem.Parameters.AddWithValue("@BalanceAfter", actualPoints - usedPoints);
                         cmdRedeem.Parameters.AddWithValue("@Note", "Sử dụng điểm để giảm giá hóa đơn");
                         cmdRedeem.ExecuteNonQuery();
                     }
@@ -1296,37 +1261,41 @@ namespace YugiohShop
                 }
 
                 tran.Commit();
+            }
+            catch (Exception ex)
+            {
+                // Disposing an uncommitted transaction rolls back invoice, stock and points together.
+                MessageBox.Show("Không thể xác nhận lưu đơn. Kiểm tra lịch sử trước khi thử lại.\n" + ex.Message, "Lỗi");
+                return;
+            }
 
-                DialogResult printRes = MessageBox.Show("Thanh toán thành công! Bạn có muốn in hóa đơn không?",
-                                                        "In Hóa Đơn", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-                if (printRes == DialogResult.Yes)
-                {
-                    PrintReceipt(saleId, finalTotal, manualDiscount + pointDiscount, earnedPoints);
-                }
-
+            // Print errors must never roll back a committed invoice or cause a duplicate checkout.
+            try
+            {
+                if (MessageBox.Show("Đã lưu đơn hàng. Bạn có muốn in hóa đơn không?",
+                    "In hóa đơn", MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
+                    PrintReceipt(saleId, finalTotal, manualDiscount + pointDiscount, earnedPoints, isQR);
+            }
+            catch (Exception)
+            {
+                MessageBox.Show($"Đơn #{saleId} đã được lưu, nhưng in thất bại. Hãy in lại từ lịch sử hóa đơn.");
+            }
+            finally
+            {
                 cart.Clear();
-
-                MessageBox.Show("Thanh toán thành công!", "Thông báo", MessageBoxButtons.OK, MessageBoxIcon.Information);
-
-                cart.Clear();
-                selectedCartProductId = null;
+                selectedCartVariantId = null;
                 txtDiscount.Text = "0";
                 txtUsePoints.Text = "0";
                 txtCustomerPhone.Text = "";
                 ResetCustomerInfo();
                 BindCart();
-                LoadSalesProducts(txtSearchSalesProduct.Text.Trim(), cbSalesCategoryFilter.Text);
-            }
-            catch (Exception ex)
-            {
-                tran.Rollback();
-                MessageBox.Show("Thanh toán thất bại: " + ex.Message, "Lỗi");
+                ApplySalesFilter();
             }
         }
 
-        private void PrintReceipt(int saleId, decimal finalTotal, decimal totalDiscount, int earnedPoints)
+        private void PrintReceipt(int saleId, decimal finalTotal, decimal totalDiscount, int earnedPoints, bool isDemo)
         {
-            PrintDocument pd = new PrintDocument();
+            using PrintDocument pd = new PrintDocument();
 
             pd.DefaultPageSettings.PaperSize = new PaperSize("POS Receipt", 315, 600);
 
@@ -1351,7 +1320,7 @@ namespace YugiohShop
                 y += 25;
                 g.DrawString("ĐC: TP.Hồ Chí Minh", fontRegular, brush, center, y, formatCenter);
                 y += 20;
-                g.DrawString("HÓA ĐƠN BÁN HÀNG", fontBold, brush, center, y, formatCenter);
+                g.DrawString(isDemo ? "HÓA ĐƠN DEMO - KHÔNG CHUYỂN TIỀN" : "HÓA ĐƠN BÁN HÀNG", fontBold, brush, center, y, formatCenter);
                 y += 25;
 
                 g.DrawString($"Mã HĐ: {saleId}", fontRegular, brush, left, y);
