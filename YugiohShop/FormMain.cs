@@ -20,6 +20,7 @@ namespace YugiohShop
         private void FormMain_Load(object sender, EventArgs e)
         {
             Timer timer = new Timer();
+            FormClosed += (_, _) => timer.Dispose();
             timer.Interval = 1000;
             timer.Tick += (s, ev) => UpdateDateNow();
             timer.Start();
@@ -33,7 +34,7 @@ namespace YugiohShop
             }
 
 
-            if (CurrentUser.Role != null && (CurrentUser.Role.ToLower() == "staff"))
+            if (!CurrentUser.IsAdmin)
             {
                 OpenChildForm(new FormSales(), "Bán hàng", btnSales);
                 cboDateRange.Visible = false;
@@ -89,8 +90,7 @@ namespace YugiohShop
 
         private Image GetIcon(Guna2Button btn, bool isActive)
         {
-            string iconDir = Path.GetFullPath(
-        Path.Combine(Application.StartupPath, "..", "..", "..", "icons"));
+            string iconDir = Path.Combine(Application.StartupPath, "icons");
             string suffix = isActive ? "RoyalBlue" : "DimGray";
 
             string fileName = btn.Name switch
@@ -120,7 +120,7 @@ namespace YugiohShop
 
         private void btnProducts_Click(object sender, EventArgs e)
         {
-            if (CurrentUser.Role != null && (CurrentUser.Role.ToLower() == "staff" || CurrentUser.Role.ToLower() == "nhân viên"))
+            if (!CurrentUser.IsAdmin)
             {
                 MessageBox.Show("Rất tiếc! Bạn không có quyền truy cập vào chức năng Quản lý Sản phẩm.", "Cảnh báo bảo mật", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return; 
@@ -145,7 +145,7 @@ namespace YugiohShop
         }
         private void btnStatistics_Click(object sender, EventArgs e)
         {
-            if (CurrentUser.Role != null && (CurrentUser.Role.ToLower() == "staff" || CurrentUser.Role.ToLower() == "nhân viên"))
+            if (!CurrentUser.IsAdmin)
             {
                 MessageBox.Show("Rất tiếc! Bạn không có quyền truy cập vào chức năng Thống kê.", "Cảnh báo bảo mật", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return; 
@@ -161,8 +161,7 @@ namespace YugiohShop
             if (MessageBox.Show("Bạn có chắc muốn đăng xuất không?", "Xác nhận",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes)
             {
-                new FormLogin().Show();
-                this.Hide();
+                Close();
             }
         }
 
@@ -177,8 +176,7 @@ namespace YugiohShop
 
             menu.Items.Add("Đăng xuất", null, (s, ev) =>
             {
-                this.Hide();
-                new FormLogin().Show();
+                btnLogout_Click(s, ev);
             });
 
             menu.Show(btnUser, 0, btnUser.Height);
@@ -186,7 +184,7 @@ namespace YugiohShop
 
         private void btnDashboard_Click(object sender, EventArgs e)
         {
-            if (CurrentUser.Role != null && (CurrentUser.Role.ToLower() == "staff" || CurrentUser.Role.ToLower() == "nhân viên"))
+            if (!CurrentUser.IsAdmin)
             {
                 MessageBox.Show("Rất tiếc! Bạn không có quyền truy cập vào chức năng Dashboard.", "Cảnh báo bảo mật", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;

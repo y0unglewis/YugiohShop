@@ -1,4 +1,5 @@
-﻿using System;
+﻿using Microsoft.Data.SqlClient;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Data;
@@ -77,15 +78,12 @@ namespace YugiohShop
                     return;
                 }
 
-                string sql = $@"
-                                SELECT UserId, Username, Role, IsActive
-                                FROM Users
-                                WHERE Username = N'{username}'
-                                AND PasswordHash = N'{password}'";
+                const string sql = @"SELECT UserId, Username, Role, IsActive, PasswordHash
+                                     FROM Users WHERE Username = @username";
+                DataTable dt = DbHelper.Query(sql, new SqlParameter("@username", username));
 
-                DataTable dt = DbHelper.Query(sql);
-
-                if (dt.Rows.Count == 0)
+                if (dt.Rows.Count != 1 ||
+                    !PasswordHasher.Verify(password, dt.Rows[0]["PasswordHash"]?.ToString() ?? ""))
                 {
                     MessageBox.Show("Sai tên đăng nhập hoặc mật khẩu!");
                     return;
@@ -99,19 +97,41 @@ namespace YugiohShop
                     return;
                 }
 
-                CurrentUser.UserId = Convert.ToInt32(dt.Rows[0]["UserId"]);
+                string stored = dt.Rows[0]["PasswordHash"]?.ToString() ?? "";
+                int userId = Convert.ToInt32(dt.Rows[0]["UserId"]);
+                if (PasswordHasher.IsLegacy(stored))
+                {
+                    int upgraded = DbHelper.Execute(
+                        "UPDATE Users SET PasswordHash = @hash WHERE UserId = @id AND PasswordHash = @old AND IsActive = 1",
+                        new SqlParameter("@hash", PasswordHasher.Hash(password)),
+                        new SqlParameter("@id", userId), new SqlParameter("@old", stored));
+                    if (upgraded != 1)
+                    {
+                        MessageBox.Show("Tài khoản vừa thay đổi. Vui lòng đăng nhập lại.");
+                        return;
+                    }
+                }
+
+                CurrentUser.UserId = userId;
                 CurrentUser.Username = dt.Rows[0]["Username"].ToString();
                 CurrentUser.Role = dt.Rows[0]["Role"].ToString();
 
                 MessageBox.Show("Đăng nhập thành công!");
 
-                FormMain main = new FormMain();
-                main.Show();
-                this.Hide();
+                using var main = new FormMain();
+                Hide();
+                try { main.ShowDialog(); }
+                finally
+                {
+                    CurrentUser.Clear();
+                    txtPassword.Text = "";
+                    Show();
+                }
             }
             catch (Exception ex)
             {
-                MessageBox.Show("Có lỗi xảy ra: " + ex.Message);
+                System.Diagnostics.Debug.WriteLine(ex.GetType().Name);
+                MessageBox.Show("Không thể đăng nhập. Kiểm tra cấu hình ứng dụng và kết nối cơ sở dữ liệu.");
             }
         }
 
@@ -122,7 +142,7 @@ namespace YugiohShop
             txtPassword.Text = "Mật khẩu";
             txtPassword.ForeColor = Color.Gray;
 
-            string pathMatNham = @"D:\YuGiOhShop\YugiohShop\YugiohShop\icons\visibility_off_darkgray.png";
+            string pathMatNham = Path.Combine(Application.StartupPath, "icons", "visibility_off_darkgray.png");
             txtPassword.IconRight = Image.FromFile(pathMatNham);
             txtPassword.IconRightCursor = Cursors.Hand;
 
@@ -147,8 +167,8 @@ namespace YugiohShop
         {
             if (txtPassword.Text == "Mật khẩu") return;
 
-            string pathMatMo = @"D:\YuGiOhShop\YugiohShop\YugiohShop\icons\visibility_darkgray.png";
-            string pathMatNham = @"D:\YuGiOhShop\YugiohShop\YugiohShop\icons\visibility_off_darkgray.png";
+            string pathMatMo = Path.Combine(Application.StartupPath, "icons", "visibility_darkgray.png");
+            string pathMatNham = Path.Combine(Application.StartupPath, "icons", "visibility_off_darkgray.png");
 
             if (txtPassword.PasswordChar == '●')
             {

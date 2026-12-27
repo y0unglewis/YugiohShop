@@ -1,4 +1,4 @@
-﻿bin/
+bin/
 obj/
 *.user
 *.suo
@@ -8,3 +8,13 @@ packages/
 *.nupkg
 
 DbConfig.cs
+
+# Local secrets and development databases
+.env
+.env.*
+*.local.json
+*.mdf
+*.ldf
+*.bak
+*.bacpac
+TestResults/

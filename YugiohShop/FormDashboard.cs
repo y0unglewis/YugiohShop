@@ -57,7 +57,6 @@ namespace YugiohShop
             try
             {
                 LoadKpiCards(from, to);
-                LoadTopProducts(from, to);
                 LoadRevenueProfitStats(from, to);
                 LoadRecentOrders(from, to);
                 LoadLowStock();
@@ -73,10 +72,12 @@ namespace YugiohShop
 
         private void LoadKpiCards(DateTime from, DateTime to)
         {
-            DateTime yesterday = DateTime.Today.AddDays(-1);
+            DateTime previousTo = from.AddDays(-1);
+            DateTime previousFrom = previousTo.AddDays(-(to - from).Days);
             string f = from.ToString("yyyy-MM-dd");
             string t = to.ToString("yyyy-MM-dd");
-            string yy = yesterday.ToString("yyyy-MM-dd");
+            string pf = previousFrom.ToString("yyyy-MM-dd");
+            string pt = previousTo.ToString("yyyy-MM-dd");
 
             decimal QueryDecimal(string sql) =>
                 Convert.ToDecimal(DbHelper.Query(sql).Rows[0][0] ?? 0);
@@ -84,15 +85,15 @@ namespace YugiohShop
                 Convert.ToInt32(DbHelper.Query(sql).Rows[0][0] ?? 0);
 
             decimal revenue = QueryDecimal($"SELECT ISNULL(SUM(Total),0) FROM SalesInvoices WHERE CAST(SaleDate AS DATE) BETWEEN '{f}' AND '{t}'");
-            decimal revYest = QueryDecimal($"SELECT ISNULL(SUM(Total),0) FROM SalesInvoices WHERE CAST(SaleDate AS DATE) = '{yy}'");
+            decimal revYest = QueryDecimal($"SELECT ISNULL(SUM(Total),0) FROM SalesInvoices WHERE CAST(SaleDate AS DATE) BETWEEN '{pf}' AND '{pt}'");
 
             int orders = QueryInt($"SELECT COUNT(*) FROM SalesInvoices WHERE CAST(SaleDate AS DATE) BETWEEN '{f}' AND '{t}'");
-            int ordersYest = QueryInt($"SELECT COUNT(*) FROM SalesInvoices WHERE CAST(SaleDate AS DATE) = '{yy}'");
+            int ordersYest = QueryInt($"SELECT COUNT(*) FROM SalesInvoices WHERE CAST(SaleDate AS DATE) BETWEEN '{pf}' AND '{pt}'");
 
-            int stock = QueryInt("SELECT ISNULL(SUM(Stock),0) FROM Products WHERE IsActive = 1");
+            int stock = QueryInt("SELECT ISNULL(SUM(v.Stock),0) FROM ProductVariants v JOIN Products p ON p.ProductId=v.ProductId WHERE p.IsActive=1");
 
             int newCust = QueryInt($"SELECT COUNT(*) FROM Customers WHERE CAST(CreatedAt AS DATE) BETWEEN '{f}' AND '{t}'");
-            int newCustYest = QueryInt($"SELECT COUNT(*) FROM Customers WHERE CAST(CreatedAt AS DATE) = '{yy}'");
+            int newCustYest = QueryInt($"SELECT COUNT(*) FROM Customers WHERE CAST(CreatedAt AS DATE) BETWEEN '{pf}' AND '{pt}'");
 
             lblRevenueTodayValue.Text = revenue.ToString("N0") + " ₫";
             lblTotalOrdersValue.Text = orders.ToString("N0");
@@ -101,7 +102,7 @@ namespace YugiohShop
 
             SetTrendBadge(pnlRevenueTrend, lblRevenueTrend, revenue, revYest);
             SetTrendBadge(pnlOrdersTrend, lblOrdersTrend, orders, ordersYest);
-            SetTrendBadge(pnlStockTrend, lblStockTrend, stock, stock);  
+            pnlStockTrend.Visible = false;  
             SetTrendBadge(pnlCustomersTrend, lblCustomersTrend, newCust, newCustYest);
         }
 
@@ -119,7 +120,7 @@ namespace YugiohShop
             double pct = 0;
             if (yesterday == 0 && today > 0)
             {
-                pct = 100; 
+                pct = 0; 
             }
             else
             {
@@ -138,7 +139,7 @@ namespace YugiohShop
             lblBadge.ForeColor = up ? Color.FromArgb(21, 128, 61) : Color.FromArgb(185, 28, 28);
 
             string arrow = up ? "▲" : "▼";
-            lblBadge.Text = $"{arrow} {Math.Abs(pct):F1}% so với hôm qua";
+            lblBadge.Text = yesterday == 0 ? "Mới phát sinh" : $"{arrow} {Math.Abs(pct):F1}% so kỳ trước";
 
             lblBadge.Dock = DockStyle.None;
             int x = 10;
@@ -160,7 +161,7 @@ namespace YugiohShop
                         JOIN Products p      ON sd.ProductId = p.ProductId
                         JOIN SalesInvoices s ON sd.SaleId    = s.SaleId
                         WHERE CAST(s.SaleDate AS DATE) BETWEEN '{f}' AND '{t}'
-                        GROUP BY p.Name
+                        GROUP BY p.ProductId, p.Name
                         ORDER BY TotalSold DESC";
 
             var dt = DbHelper.Query(sql);
@@ -268,10 +269,10 @@ namespace YugiohShop
             string f = from.ToString("yyyy-MM-dd");
             string t = to.ToString("yyyy-MM-dd");
 
-            string sql = @"
+            string sql = $@"
                         SELECT TOP 10
                             s.SaleId,
-                            ISNULL(c.Name, N'Khách lẻ')   AS KhachHang,
+                            COALESCE(NULLIF(s.CustomerName, N''), c.Name, N'Khách lẻ') AS KhachHang,
                             s.SaleDate,
                             s.Total,
                             STRING_AGG(p.Name + ' x' + CAST(sd.Qty AS NVARCHAR(10)), ', ') AS SanPham
@@ -279,7 +280,8 @@ namespace YugiohShop
                         LEFT JOIN Customers c  ON s.CustomerId = c.CustomerId
                         JOIN SalesDetails sd   ON s.SaleId     = sd.SaleId
                         JOIN Products p        ON sd.ProductId = p.ProductId
-                        GROUP BY s.SaleId, c.Name, s.SaleDate, s.Total
+                        WHERE CAST(s.SaleDate AS DATE) BETWEEN '{f}' AND '{t}'
+                        GROUP BY s.SaleId, s.CustomerName, c.Name, s.SaleDate, s.Total
                         ORDER BY s.SaleDate DESC";
 
             var dt = DbHelper.Query(sql);
@@ -499,13 +501,14 @@ namespace YugiohShop
                         SELECT TOP 5
                             p.Name AS ProductName,
                             SUM(sd.Qty) AS TotalSold,
-                            SUM(sd.LineTotal) AS Revenue,
-                            SUM(sd.LineTotal - (sd.Qty * sd.UnitCostPrice)) AS Profit
+                            SUM(CASE WHEN s.SubTotal > 0 THEN sd.LineTotal * (s.Total / NULLIF(s.SubTotal, 0)) ELSE 0 END) AS Revenue,
+                            SUM(CASE WHEN s.SubTotal > 0 THEN sd.LineTotal * (s.Total / NULLIF(s.SubTotal, 0)) ELSE 0 END
+                                - (sd.Qty * sd.UnitCostPrice)) AS Profit
                         FROM SalesDetails sd
                         JOIN Products p ON sd.ProductId = p.ProductId
                         JOIN SalesInvoices s ON sd.SaleId = s.SaleId
                         WHERE CAST(s.SaleDate AS DATE) BETWEEN '{f}' AND '{t}'
-                        GROUP BY p.Name
+                        GROUP BY p.ProductId, p.Name
                         ORDER BY Revenue DESC";
 
             var dt = DbHelper.Query(sql);
@@ -602,10 +605,13 @@ namespace YugiohShop
             string sql = $@"
                 SELECT 
                     CAST(s.SaleDate AS DATE) AS Ngay,
-                    SUM(sd.LineTotal) AS DoanhThu,
-                    SUM(sd.LineTotal - (sd.Qty * sd.UnitCostPrice)) AS LoiNhuan
+                    SUM(s.Total) AS DoanhThu,
+                    SUM(s.Total - COALESCE(cost.TotalCost, 0)) AS LoiNhuan
                 FROM SalesInvoices s
-                JOIN SalesDetails sd ON s.SaleId = sd.SaleId
+                LEFT JOIN (
+                    SELECT SaleId, SUM(Qty * UnitCostPrice) AS TotalCost
+                    FROM SalesDetails GROUP BY SaleId
+                ) cost ON s.SaleId = cost.SaleId
                 WHERE CAST(s.SaleDate AS DATE) BETWEEN '{f}' AND '{t}'
                 GROUP BY CAST(s.SaleDate AS DATE)
                 ORDER BY Ngay";

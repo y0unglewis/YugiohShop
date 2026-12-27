@@ -263,14 +263,14 @@ namespace YugiohShop
         {
             try
             {
-                using var conn = new Microsoft.Data.SqlClient.SqlConnection(DbConfig.ConnectionString);
+                using var conn = new Microsoft.Data.SqlClient.SqlConnection(AppConfiguration.ConnectionString);
                 conn.Open();
 
                 string sql = @"
                     SELECT TOP 10
                         p.Name AS ProductName,
                         SUM(sd.Qty) AS TotalSold,
-                        SUM(sd.LineTotal) AS TotalRevenue
+                        SUM(CASE WHEN si.SubTotal > 0 THEN sd.LineTotal * (si.Total / NULLIF(si.SubTotal, 0)) ELSE 0 END) AS TotalRevenue
                     FROM SalesInvoices si
                     INNER JOIN SalesDetails sd ON si.SaleId = sd.SaleId
                     INNER JOIN Products p ON sd.ProductId = p.ProductId
@@ -338,10 +338,13 @@ namespace YugiohShop
             string sql = $@"
                 SELECT 
                     CAST(s.SaleDate AS DATE) AS Ngay,
-                    SUM(sd.LineTotal) AS DoanhThu,
-                    SUM(sd.LineTotal - (sd.Qty * sd.UnitCostPrice)) AS LoiNhuan
+                    SUM(s.Total) AS DoanhThu,
+                    SUM(s.Total - COALESCE(cost.TotalCost, 0)) AS LoiNhuan
                 FROM SalesInvoices s
-                JOIN SalesDetails sd ON s.SaleId = sd.SaleId
+                LEFT JOIN (
+                    SELECT SaleId, SUM(Qty * UnitCostPrice) AS TotalCost
+                    FROM SalesDetails GROUP BY SaleId
+                ) cost ON s.SaleId = cost.SaleId
                 WHERE CAST(s.SaleDate AS DATE) BETWEEN '{f}' AND '{t}'
                 GROUP BY CAST(s.SaleDate AS DATE)
                 ORDER BY Ngay";
@@ -469,10 +472,13 @@ namespace YugiohShop
                         string sql = $@"
                             SELECT 
                                 CAST(s.SaleDate AS DATE) AS Ngay,
-                                SUM(sd.LineTotal) AS DoanhThu,
-                                SUM(sd.LineTotal - (sd.Qty * sd.UnitCostPrice)) AS LoiNhuan
-                            FROM SalesInvoices s
-                            JOIN SalesDetails sd ON s.SaleId = sd.SaleId
+                                SUM(s.Total) AS DoanhThu,
+                    SUM(s.Total - COALESCE(cost.TotalCost, 0)) AS LoiNhuan
+                FROM SalesInvoices s
+                LEFT JOIN (
+                    SELECT SaleId, SUM(Qty * UnitCostPrice) AS TotalCost
+                    FROM SalesDetails GROUP BY SaleId
+                ) cost ON s.SaleId = cost.SaleId
                             WHERE CAST(s.SaleDate AS DATE) BETWEEN '{fromDate:yyyy-MM-dd}' AND '{toDate:yyyy-MM-dd}'
                             GROUP BY CAST(s.SaleDate AS DATE)
                             ORDER BY Ngay";

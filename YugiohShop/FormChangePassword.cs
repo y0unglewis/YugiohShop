@@ -1,4 +1,5 @@
-﻿using System;
+﻿using Microsoft.Data.SqlClient;
+using System;
 using System.Data;
 using System.Windows.Forms;
 
@@ -14,7 +15,7 @@ namespace YugiohShop
 
         private void FormChangePassword_Load(object sender, EventArgs e)
         {
-            string pathMatNham = @"D:\YuGiOhShop\YugiohShop\YugiohShop\icons\visibility_off_darkgray.png";
+            string pathMatNham = Path.Combine(Application.StartupPath, "icons", "visibility_off_darkgray.png");
 
             Control[] passBoxes = { txtOldPass, txtNewPass, txtConfirmPass };
             foreach (Guna.UI2.WinForms.Guna2TextBox txt in passBoxes)
@@ -28,8 +29,8 @@ namespace YugiohShop
 
         private void TogglePassword(Guna.UI2.WinForms.Guna2TextBox txt)
         {
-            string pathMatMo = @"D:\YuGiOhShop\YugiohShop\YugiohShop\icons\visibility_darkgray.png";
-            string pathMatNham = @"D:\YuGiOhShop\YugiohShop\YugiohShop\icons\visibility_off_darkgray.png";
+            string pathMatMo = Path.Combine(Application.StartupPath, "icons", "visibility_darkgray.png");
+            string pathMatNham = Path.Combine(Application.StartupPath, "icons", "visibility_off_darkgray.png");
 
             if (txt.UseSystemPasswordChar == true)
             {
@@ -56,6 +57,12 @@ namespace YugiohShop
                 return;
             }
 
+            if (newPass.Length < 8)
+            {
+                MessageBox.Show("Mật khẩu mới cần ít nhất 8 ký tự.");
+                return;
+            }
+
             if (newPass != confirmPass)
             {
                 MessageBox.Show("Mật khẩu xác nhận không khớp!", "Lỗi", MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -64,30 +71,34 @@ namespace YugiohShop
 
             try
             {
-                string sqlCheck = $"SELECT PasswordHash FROM Users WHERE UserId = {CurrentUser.UserId}";
-                DataTable dt = DbHelper.Query(sqlCheck);
+                const string sqlCheck = "SELECT PasswordHash FROM Users WHERE UserId = @id AND IsActive = 1";
+                DataTable dt = DbHelper.Query(sqlCheck, new SqlParameter("@id", CurrentUser.UserId));
 
                 if (dt.Rows.Count > 0)
                 {
                     string currentDbPass = dt.Rows[0]["PasswordHash"].ToString();
 
-                    if (currentDbPass != oldPass)
+                    if (!PasswordHasher.Verify(oldPass, currentDbPass))
                     {
                         MessageBox.Show("Mật khẩu cũ không chính xác!", "Lỗi", MessageBoxButtons.OK, MessageBoxIcon.Error);
                         return;
                     }
 
-                    string sqlUpdate = $"UPDATE Users SET PasswordHash = N'{newPass}' WHERE UserId = {CurrentUser.UserId}";
-                    if (DbHelper.Execute(sqlUpdate) > 0)
+                    const string sqlUpdate = "UPDATE Users SET PasswordHash = @hash WHERE UserId = @id AND PasswordHash = @old AND IsActive = 1";
+                    if (DbHelper.Execute(sqlUpdate, new SqlParameter("@hash", PasswordHasher.Hash(newPass)),
+                        new SqlParameter("@id", CurrentUser.UserId), new SqlParameter("@old", currentDbPass)) == 1)
                     {
                         MessageBox.Show("Đổi mật khẩu thành công!", "Thông báo", MessageBoxButtons.OK, MessageBoxIcon.Information);
                         this.Close();
+                        return;
                     }
                 }
+                MessageBox.Show("Tài khoản vừa thay đổi hoặc không còn hoạt động.");
             }
             catch (Exception ex)
             {
-                MessageBox.Show("Lỗi hệ thống: " + ex.Message, "Lỗi", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                System.Diagnostics.Debug.WriteLine(ex.GetType().Name);
+                MessageBox.Show("Không thể đổi mật khẩu. Kiểm tra kết nối và cấu hình cơ sở dữ liệu.", "Lỗi", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
