@@ -1,4 +1,4 @@
-name: Windows build and logic tests
+name: Windows build and database tests
 on:
   push:
     branches: [main]
@@ -17,6 +17,19 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Logic regression tests
         run: dotnet run --project tests/LogicTests/LogicTests.csproj -c Release
+      - name: Start SQL Server LocalDB
+        shell: pwsh
+        run: |
+          $localdb = Get-Command SqlLocalDB.exe -ErrorAction SilentlyContinue
+          if ($localdb) { $exe = $localdb.Source } else {
+            $exe = Get-ChildItem 'C:\Program Files\Microsoft SQL Server' -Recurse -Filter SqlLocalDB.exe -ErrorAction SilentlyContinue |
+              Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (!$exe) { throw 'SQL Server LocalDB is not installed on the runner.' }
+          & $exe start MSSQLLocalDB
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to start LocalDB.' }
+      - name: SQL Server database integration tests
+        run: dotnet run --project tests/DatabaseTests/DatabaseTests.csproj -c Release
       - name: Restore WinForms solution
         run: dotnet restore YugiohShop.sln
       - name: Build WinForms solution
