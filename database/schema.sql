@@ -1,9 +1,12 @@
 -- Run in a NEW, EMPTY SQL Server database selected by the operator.
 -- Never run this as a replacement for an existing store database.
 SET XACT_ABORT ON;
+IF DB_ID() <= 4
+    THROW 50001, 'Select a new application database, not a system database.', 1;
+BEGIN TRY
 BEGIN TRANSACTION;
 
-IF OBJECT_ID(N'dbo.Users', N'U') IS NOT NULL OR OBJECT_ID(N'dbo.Products', N'U') IS NOT NULL
+IF EXISTS (SELECT 1 FROM sys.tables WHERE is_ms_shipped = 0)
     THROW 50001, 'Use an empty database. Existing databases require migrate-existing.sql.', 1;
 
 CREATE TABLE dbo.Users (
@@ -97,3 +100,8 @@ UNION ALL SELECT ProductId, N'Ultra Rare', 125000, 80000, 5 FROM dbo.Products WH
 UNION ALL SELECT ProductId, N'Default', 75000, 45000, 20 FROM dbo.Products WHERE Code=N'DEMO-002';
 
 COMMIT;
+END TRY
+BEGIN CATCH
+    IF XACT_STATE() <> 0 ROLLBACK;
+    THROW;
+END CATCH;

@@ -74,9 +74,13 @@ QR chỉ chứa mã demo ngẫu nhiên, không phải QR ngân hàng. Xác nhậ
 ```powershell
 dotnet run --project tests/LogicTests/LogicTests.csproj
 dotnet build YugiohShop.sln -c Release
+# Yêu cầu SQL Server Express LocalDB (MSSQLLocalDB).
+dotnet run --project tests/DatabaseTests/DatabaseTests.csproj -c Release
 ```
 
-Các kiểm thử logic không cần SQL Server: tính tổng/điểm/giảm giá, xác minh hash mật khẩu. Xem [checklist kiểm thử thủ công](docs/manual-test-checklist.md) cho WinForms + SQL Server.
+Các kiểm thử logic không cần SQL Server: tính tổng/điểm/giảm giá, xác minh hash mật khẩu.
+
+Database integration tests chạy trên SQL Server Express LocalDB, dùng database ngẫu nhiên riêng rồi tự dọn dẹp; không sử dụng connection string của cửa hàng. Bộ test bao gồm schema/seed, ràng buộc, checkout thật, rollback, cạnh tranh tồn kho, lưu lịch sử variant và migration lặp lại trên schema legacy giả lập. Windows CI chạy cả hai bộ test và build ứng dụng. Đây không phải kiểm thử GUI hay xác nhận migration trên bản backup gốc. Xem [checklist kiểm thử thủ công](docs/manual-test-checklist.md) cho WinForms + SQL Server.
 
 ## Bảo mật và giới hạn
 
