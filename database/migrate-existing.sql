@@ -23,8 +23,9 @@ BEGIN TRY
     -- Do not shrink wider columns, change their nullability, or truncate existing data.
     IF @bytes <> -1 AND (CASE WHEN @type = N'nvarchar' THEN @bytes / 2 ELSE @bytes END) < 255
     BEGIN
+        -- COLLATE accepts an unquoted collation name from SQL Server metadata.
         DECLARE @alter nvarchar(max) = N'ALTER TABLE dbo.Users ALTER COLUMN PasswordHash nvarchar(255) COLLATE '
-            + QUOTENAME(@collation) + CASE WHEN @nullable = 1 THEN N' NULL;' ELSE N' NOT NULL;' END;
+            + @collation + CASE WHEN @nullable = 1 THEN N' NULL;' ELSE N' NOT NULL;' END;
         EXEC sys.sp_executesql @alter;
     END;
 
